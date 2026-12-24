@@ -24,11 +24,16 @@ vi.mock("vscode", () => ({
 }));
 
 import * as vscode from "vscode";
-import { fetchSvg } from "../src/plantumlService";
+import {
+  fetchSvg,
+  _resetSvgCache,
+  SVG_CACHE_LIMIT,
+} from "../src/plantumlService";
 
 describe("plantumlService", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetSvgCache();
     // Reset vscode mock to default https URL
     vi.mocked(vscode.workspace.getConfiguration).mockReturnValue({
       get: vi.fn((_key: string, defaultValue: string) => defaultValue),
@@ -239,6 +244,77 @@ describe("plantumlService", () => {
 
       await expect(fetchSvg("@startuml\nA -> B\n@enduml")).rejects.toThrow(
         "Failed to connect to server",
+      );
+    });
+  });
+
+  describe("SVG cache", () => {
+    it("should serve repeated renders from the cache", async () => {
+      const svgContent = "<svg>cached</svg>";
+      httpClientMocks.httpGet.mockResolvedValue(svgContent);
+      const diagramText = "@startuml\ncached\n@enduml";
+
+      const first = await fetchSvg(diagramText);
+      const second = await fetchSvg(diagramText);
+
+      expect(second).toBe(first);
+      expect(httpClientMocks.httpGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("should key the cache by diagram text", async () => {
+      httpClientMocks.httpGet.mockResolvedValue("<svg>different</svg>");
+
+      await fetchSvg("@startuml\none\n@enduml");
+      await fetchSvg("@startuml\ntwo\n@enduml");
+
+      expect(httpClientMocks.httpGet).toHaveBeenCalledTimes(2);
+    });
+
+    it("should not cache failed renders", async () => {
+      httpClientMocks.httpGet
+        .mockRejectedValueOnce(new Error("Server returned status 500"))
+        .mockResolvedValueOnce("<svg>ok</svg>");
+      const diagramText = "@startuml\nretry\n@enduml";
+
+      await expect(fetchSvg(diagramText)).rejects.toThrow("status 500");
+      await expect(fetchSvg(diagramText)).resolves.toBe("<svg>ok</svg>");
+      expect(httpClientMocks.httpGet).toHaveBeenCalledTimes(2);
+    });
+
+    it("should evict the least recently used entry when full", async () => {
+      httpClientMocks.httpGet.mockResolvedValue("<svg>entry</svg>");
+      const firstKey = "@startuml\n0\n@enduml";
+
+      for (let i = 0; i < SVG_CACHE_LIMIT; i++) {
+        await fetchSvg(`@startuml\n${i}\n@enduml`);
+      }
+      await fetchSvg("@startuml\nextra\n@enduml");
+      expect(httpClientMocks.httpGet).toHaveBeenCalledTimes(
+        SVG_CACHE_LIMIT + 1,
+      );
+
+      // The oldest entry was evicted, so this render hits the server again.
+      await fetchSvg(firstKey);
+      expect(httpClientMocks.httpGet).toHaveBeenCalledTimes(
+        SVG_CACHE_LIMIT + 2,
+      );
+    });
+
+    it("should keep a recently used entry when a new one is added", async () => {
+      httpClientMocks.httpGet.mockResolvedValue("<svg>entry</svg>");
+      const firstKey = "@startuml\n0\n@enduml";
+
+      for (let i = 0; i < SVG_CACHE_LIMIT; i++) {
+        await fetchSvg(`@startuml\n${i}\n@enduml`);
+      }
+      // Refresh the oldest entry, then push the cache over the limit again.
+      await fetchSvg(firstKey);
+      await fetchSvg("@startuml\nnew\n@enduml");
+
+      // The refreshed entry survived the eviction; this is a cache hit.
+      await fetchSvg(firstKey);
+      expect(httpClientMocks.httpGet).toHaveBeenCalledTimes(
+        SVG_CACHE_LIMIT + 1,
       );
     });
   });

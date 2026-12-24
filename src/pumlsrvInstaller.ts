@@ -20,11 +20,12 @@ import * as path from "path";
  * `curl -s https://api.github.com/repos/michael72/pumlsrv/releases/latest`.
  */
 export const PINNED_PUMLSRV = {
-  version: "v2.1.1",
-  jarName: "pumlsrv-2.1.1.jar",
-  sha256: "4726d8334644e793ad49d157d3f006f48a45777dee15f11880ee400321a23212",
-  // maven.compiler.target of the pinned release (see pumlsrv's pom.xml)
-  requiredJavaMajor: 25,
+  version: "v2.1.5",
+  jarName: "pumlsrv-2.1.5.jar",
+  sha256: "12b9767ed02fa20c348beda221167e0292d5d4300e205affc45692ca87ab32cb",
+  // maven.compiler.release of the pinned release (see pumlsrv's pom.xml).
+  // 2.1.5 targets Java 21 (current LTS); older releases targeted Java 25.
+  requiredJavaMajor: 21,
 } as const;
 
 export interface PumlsrvRelease {

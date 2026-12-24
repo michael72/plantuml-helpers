@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as http from "http";
-import { httpGet, httpPost, resolveRedirectUrl } from "../src/httpClient";
+import * as zlib from "zlib";
+import {
+  httpGet,
+  httpPost,
+  resolveRedirectUrl,
+  decodeResponseBody,
+} from "../src/httpClient";
 
 let server: http.Server;
 let serverPort: number;
@@ -30,6 +36,70 @@ beforeAll(() => {
     if (url.pathname === "/empty") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end("");
+      return;
+    }
+
+    if (url.pathname === "/gzip") {
+      const body = zlib.gzipSync(TEST_BODY);
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "gzip",
+      });
+      res.end(body);
+      return;
+    }
+
+    if (url.pathname === "/deflate") {
+      const body = zlib.deflateSync(TEST_BODY);
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "deflate",
+      });
+      res.end(body);
+      return;
+    }
+
+    if (url.pathname === "/deflate-raw") {
+      const body = zlib.deflateRawSync(TEST_BODY);
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "deflate",
+      });
+      res.end(body);
+      return;
+    }
+
+    if (url.pathname === "/br") {
+      const body = zlib.brotliCompressSync(TEST_BODY);
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "br",
+      });
+      res.end(body);
+      return;
+    }
+
+    if (url.pathname === "/unknown-encoding") {
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "zstd",
+      });
+      res.end(TEST_BODY);
+      return;
+    }
+
+    if (url.pathname === "/empty-gzip") {
+      res.writeHead(200, {
+        "Content-Type": "text/plain",
+        "Content-Encoding": "gzip",
+      });
+      res.end();
+      return;
+    }
+
+    if (url.pathname === "/accept-encoding") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(req.headers["accept-encoding"] ?? "");
       return;
     }
 
@@ -147,6 +217,63 @@ describe("httpPost", () => {
     );
     expect(result).toBe("Received: data");
   }, 5000);
+});
+
+describe("response compression", () => {
+  it("should advertise supported encodings", async () => {
+    const result = await httpGet(
+      `http://localhost:${serverPort}/accept-encoding`,
+    );
+    expect(result).toContain("gzip");
+    expect(result).toContain("deflate");
+    expect(result).toContain("br");
+  }, 5000);
+
+  it("should decode a gzip response", async () => {
+    const result = await httpGet(`http://localhost:${serverPort}/gzip`);
+    expect(result).toBe(TEST_BODY);
+  }, 5000);
+
+  it("should decode a zlib-wrapped deflate response", async () => {
+    const result = await httpGet(`http://localhost:${serverPort}/deflate`);
+    expect(result).toBe(TEST_BODY);
+  }, 5000);
+
+  it("should decode a raw deflate response", async () => {
+    const result = await httpGet(`http://localhost:${serverPort}/deflate-raw`);
+    expect(result).toBe(TEST_BODY);
+  }, 5000);
+
+  it("should decode a brotli response", async () => {
+    const result = await httpGet(`http://localhost:${serverPort}/br`);
+    expect(result).toBe(TEST_BODY);
+  }, 5000);
+
+  it("should treat an empty encoded body as an empty string", async () => {
+    const result = await httpGet(`http://localhost:${serverPort}/empty-gzip`);
+    expect(result).toBe("");
+  }, 5000);
+
+  it("should reject unsupported content encodings", async () => {
+    await expect(
+      httpGet(`http://localhost:${serverPort}/unknown-encoding`),
+    ).rejects.toThrow("Unsupported Content-Encoding: zstd");
+  }, 5000);
+});
+
+describe("decodeResponseBody", () => {
+  it("should pass through identity and missing encodings", async () => {
+    const body = Buffer.from(TEST_BODY, "utf-8");
+    await expect(decodeResponseBody(body, undefined)).resolves.toBe(TEST_BODY);
+    await expect(decodeResponseBody(body, "identity")).resolves.toBe(
+      TEST_BODY,
+    );
+  });
+
+  it("should accept x-gzip as an alias", async () => {
+    const body = zlib.gzipSync(TEST_BODY);
+    await expect(decodeResponseBody(body, "x-gzip")).resolves.toBe(TEST_BODY);
+  });
 });
 
 describe("error handling", () => {

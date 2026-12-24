@@ -317,7 +317,7 @@ describe("markdownItPlantUml", () => {
       expect(onAllFetched).toHaveBeenCalledTimes(1);
     });
 
-    it("should call onAllFetched even when fetches fail", async () => {
+    it("should not call onAllFetched when every fetch fails", async () => {
       const md = createMockMd();
       const onAllFetched = vi.fn();
       plantUmlPlugin(md as Parameters<typeof plantUmlPlugin>[0], onAllFetched);
@@ -326,6 +326,39 @@ describe("markdownItPlantUml", () => {
 
       const tokens = [createToken("plantuml", "A -> B")];
       md.renderer.rules.fence!(tokens, 0, {}, {}, createMockSelf());
+
+      await flushPromises();
+      // Refreshing after a totally failed batch would immediately retry the
+      // same failing requests and loop forever.
+      expect(onAllFetched).not.toHaveBeenCalled();
+    });
+
+    it("should call onAllFetched when at least one fetch in a batch succeeds", async () => {
+      const md = createMockMd();
+      const onAllFetched = vi.fn();
+      plantUmlPlugin(md as Parameters<typeof plantUmlPlugin>[0], onAllFetched);
+
+      let callCount = 0;
+      mocks.encodePlantUml.mockImplementation(() => `encoded_${++callCount}`);
+      mocks.fetchSvg
+        .mockRejectedValueOnce(new Error("Network error"))
+        .mockResolvedValueOnce("<svg>second</svg>");
+
+      const self = createMockSelf();
+      md.renderer.rules.fence!(
+        [createToken("plantuml", "A -> B"), createToken("plantuml", "C -> D")],
+        0,
+        {},
+        {},
+        self
+      );
+      md.renderer.rules.fence!(
+        [createToken("plantuml", "A -> B"), createToken("plantuml", "C -> D")],
+        1,
+        {},
+        {},
+        self
+      );
 
       await flushPromises();
       expect(onAllFetched).toHaveBeenCalledTimes(1);

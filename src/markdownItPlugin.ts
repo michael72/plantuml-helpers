@@ -50,11 +50,15 @@ const slotCache = new Map<number, SlotEntry>();
 /** Number of in-flight async fetches. */
 let pendingFetches = 0;
 
+/** Number of in-flight fetches that produced a new SVG in the current batch. */
+let pendingSuccesses = 0;
+
 /** Exposed for testing – resets all internal state. */
 export function _resetCaches(): void {
   svgCache.clear();
   slotCache.clear();
   pendingFetches = 0;
+  pendingSuccesses = 0;
 }
 
 /** Exposed for testing – read-only access to cache sizes. */
@@ -96,6 +100,12 @@ function emptyPlaceholder(): string {
  * Kicks off an asynchronous SVG fetch for the given diagram text and
  * encoded cache key. When all pending fetches have settled, calls
  * `onAllFetched` so the host can trigger a re-render.
+ *
+ * `onAllFetched` is only called when at least one fetch in the batch
+ * succeeded. `onAllFetched` refreshes the markdown preview, which re-renders
+ * the fences and starts a fresh batch - if every fetch fails (for example
+ * because the PlantUML server or pumlsrv is unavailable) refreshing would
+ * retry immediately and loop forever, showing the same error again and again.
  */
 function fetchInBackground(
   diagramText: string,
@@ -107,6 +117,7 @@ function fetchInBackground(
   fetchSvg(diagramText)
     .then((svg) => {
       svgCache.set(encodedKey, svg);
+      pendingSuccesses++;
     })
     .catch(() => {
       // Don't cache errors – next render pass will retry.
@@ -114,6 +125,8 @@ function fetchInBackground(
     .finally(() => {
       pendingFetches--;
       if (pendingFetches === 0) {
+        const hadSuccess = pendingSuccesses > 0;
+        pendingSuccesses = 0;
         // Prune SVG cache: keep only entries referenced by a current slot.
         // Slot entries for removed diagrams may linger (trivially small),
         // but their encodedKeys will no longer match the document state,
@@ -128,7 +141,11 @@ function fetchInBackground(
             svgCache.delete(key);
           }
         }
-        onAllFetched();
+        // Do not refresh on a batch where everything failed: the refresh
+        // would re-render and retry the same failing requests indefinitely.
+        if (hadSuccess) {
+          onAllFetched();
+        }
       }
     });
 }

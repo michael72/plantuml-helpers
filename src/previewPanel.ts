@@ -8,9 +8,26 @@ import * as crypto from "crypto";
  */
 export type MessageHandler = (command: string) => void;
 
+/** State update pushed from the host to the preview webview. */
+type HostMessage =
+  | { type: "svg"; svg: string }
+  | { type: "loading" }
+  | { type: "error"; message: string };
+
+/** Messages the preview webview sends to the host. */
+type WebviewMessage = { command: string } | { type: "ready" };
+
+function isReadyMessage(message: WebviewMessage): message is { type: "ready" } {
+  return "type" in message;
+}
+
 /**
  * Manages the PlantUML preview webview panel.
  * This panel displays SVG content rendered from PlantUML diagrams.
+ *
+ * The webview document is created once. Renders are pushed as messages and
+ * only the diagram element is updated in place, so updating the preview does
+ * not reload the toolbar, the script, or reset the zoom level.
  */
 export class PlantUmlPreviewPanel {
   public static currentPanel: PlantUmlPreviewPanel | undefined;
@@ -21,13 +38,15 @@ export class PlantUmlPreviewPanel {
   private _disposables: vscode.Disposable[] = [];
   private _messageHandler: MessageHandler | undefined;
   private _pendingUpdateTimer: ReturnType<typeof setTimeout> | undefined;
+  private _webviewReady = false;
+  private _lastMessage: HostMessage | undefined;
 
   private constructor(panel: vscode.WebviewPanel, extensionUri: vscode.Uri) {
     this._panel = panel;
     this._extensionUri = extensionUri;
 
     // Set initial content
-    this._updateContent("");
+    this._panel.webview.html = this._getWebviewContent();
 
     // Handle panel disposal
     this._panel.onDidDispose(
@@ -40,7 +59,16 @@ export class PlantUmlPreviewPanel {
 
     // Handle messages from the webview
     this._panel.webview.onDidReceiveMessage(
-      (message: { command: string }) => {
+      (message: WebviewMessage) => {
+        if (isReadyMessage(message)) {
+          // The webview script is listening; deliver the latest state. This
+          // also re-delivers the last diagram if VS Code reloads the webview.
+          this._webviewReady = true;
+          if (this._lastMessage !== undefined) {
+            void this._panel.webview.postMessage(this._lastMessage);
+          }
+          return;
+        }
         if (this._messageHandler) {
           this._messageHandler(message.command);
         }
@@ -92,7 +120,8 @@ export class PlantUmlPreviewPanel {
    * Updates the webview content with the provided SVG.
    */
   public updateSvg(svgContent: string): void {
-    this._updateContent(svgContent);
+    this._cancelPendingTimer();
+    this._post({ type: "svg", svg: svgContent });
   }
 
   /**
@@ -103,7 +132,7 @@ export class PlantUmlPreviewPanel {
     this._cancelPendingTimer();
     this._pendingUpdateTimer = setTimeout(() => {
       this._pendingUpdateTimer = undefined;
-      this._panel.webview.html = this._getErrorHtml(message);
+      this._post({ type: "error", message });
     }, 500);
   }
 
@@ -115,7 +144,7 @@ export class PlantUmlPreviewPanel {
     this._cancelPendingTimer();
     this._pendingUpdateTimer = setTimeout(() => {
       this._pendingUpdateTimer = undefined;
-      this._panel.webview.html = this._getLoadingHtml();
+      this._post({ type: "loading" });
     }, 500);
   }
 
@@ -126,9 +155,16 @@ export class PlantUmlPreviewPanel {
     }
   }
 
-  private _updateContent(svgContent: string): void {
-    this._cancelPendingTimer();
-    this._panel.webview.html = this._getWebviewContent(svgContent);
+  /**
+   * Pushes a state update to the webview, remembering it so it can be
+   * re-delivered once the webview script signals readiness (or after a
+   * webview reload). Messages posted before the script listens would be lost.
+   */
+  private _post(message: HostMessage): void {
+    this._lastMessage = message;
+    if (this._webviewReady) {
+      void this._panel.webview.postMessage(message);
+    }
   }
 
   private _getScriptUri(): vscode.Uri {
@@ -143,7 +179,7 @@ export class PlantUmlPreviewPanel {
     );
   }
 
-  private _getWebviewContent(svgContent: string): string {
+  private _getWebviewContent(): string {
     const nonce = getNonce();
     const scriptUri = this._getScriptUri();
 
@@ -203,12 +239,55 @@ export class PlantUmlPreviewPanel {
       display: block;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     .placeholder {
       color: var(--vscode-descriptionForeground);
       font-family: var(--vscode-font-family);
       font-size: 14px;
       text-align: center;
       padding: 40px;
+    }
+
+    .loading {
+      text-align: center;
+    }
+
+    .spinner {
+      width: 40px;
+      height: 40px;
+      border: 3px solid var(--vscode-editor-foreground);
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin: 0 auto 16px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .error-box {
+      text-align: center;
+      padding: 24px;
+      background-color: var(--vscode-inputValidation-errorBackground);
+      border: 1px solid var(--vscode-inputValidation-errorBorder);
+      border-radius: 4px;
+      max-width: 600px;
+      margin: 40px auto;
+    }
+
+    .error-icon {
+      font-size: 48px;
+      margin-bottom: 16px;
+    }
+
+    .error-message {
+      color: var(--vscode-errorForeground);
+      font-family: var(--vscode-font-family);
+      font-size: 14px;
     }
 
     .toolbar {
@@ -295,118 +374,10 @@ export class PlantUmlPreviewPanel {
     </div>
   </div>
   <div class="container" id="scroll-container">
-    ${
-      svgContent
-        ? `<div class="zoom-wrapper" id="zoom-wrapper"><div class="svg-container" id="svg-container">${svgContent}</div></div>`
-        : `<div class="placeholder">No diagram to display.<br><br>Place your cursor in a PlantUML diagram and run the preview command.</div>`
-    }
+    <div class="zoom-wrapper" id="zoom-wrapper" hidden><div class="svg-container" id="svg-container"></div></div>
+    <div class="placeholder" id="status">No diagram to display.<br><br>Place your cursor in a PlantUML diagram and run the preview command.</div>
   </div>
   <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
-</body>
-</html>`;
-  }
-
-  private _getLoadingHtml(): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
-  <title>PlantUML Preview</title>
-  <style>
-    body {
-      margin: 0;
-      padding: 16px;
-      background-color: var(--vscode-editor-background);
-      color: var(--vscode-editor-foreground);
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      min-height: 100vh;
-      font-family: var(--vscode-font-family);
-    }
-
-    .loading {
-      text-align: center;
-    }
-
-    .spinner {
-      width: 40px;
-      height: 40px;
-      border: 3px solid var(--vscode-editor-foreground);
-      border-top-color: transparent;
-      border-radius: 50%;
-      animation: spin 1s linear infinite;
-      margin: 0 auto 16px;
-    }
-
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-  </style>
-</head>
-<body>
-  <div class="loading">
-    <div class="spinner"></div>
-    <div>Generating diagram...</div>
-  </div>
-</body>
-</html>`;
-  }
-
-  private _getErrorHtml(message: string): string {
-    const escapedMessage = message
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
-  <title>PlantUML Preview - Error</title>
-  <style>
-    body {
-      margin: 0;
-      padding: 16px;
-      background-color: var(--vscode-editor-background);
-      color: var(--vscode-editor-foreground);
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      min-height: 100vh;
-      font-family: var(--vscode-font-family);
-    }
-
-    .error {
-      text-align: center;
-      padding: 24px;
-      background-color: var(--vscode-inputValidation-errorBackground);
-      border: 1px solid var(--vscode-inputValidation-errorBorder);
-      border-radius: 4px;
-      max-width: 600px;
-    }
-
-    .error-icon {
-      font-size: 48px;
-      margin-bottom: 16px;
-    }
-
-    .error-message {
-      color: var(--vscode-errorForeground);
-    }
-  </style>
-</head>
-<body>
-  <div class="error">
-    <div class="error-icon">⚠️</div>
-    <div class="error-message">${escapedMessage}</div>
-  </div>
 </body>
 </html>`;
   }

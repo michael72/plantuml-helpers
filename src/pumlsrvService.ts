@@ -3,10 +3,13 @@ import * as net from "net";
 import * as child_process from "child_process";
 import * as path from "path";
 import * as fs from "fs";
+import { promisify } from "util";
 import { encodePlantUml } from "./plantumlEncoder.js";
 import { getPumlsrvBinDir, installPinnedPumlsrv } from "./pumlsrvInstaller.js";
 import { httpGet } from "./httpClient.js";
 import { setActivePumlsrvPort } from "./serverConfig.js";
+
+const execFileAsync = promisify(child_process.execFile);
 
 /* ------------------------------------------------------------------ */
 /*  ProcessRunner adapter                                              */
@@ -95,27 +98,128 @@ async function checkPumlsrvRunning(port: number): Promise<boolean> {
   }
 }
 
-function findPumlsrvBinary(): string | undefined {
-  // Check PATH via 'which' (execFileSync avoids spawning a shell)
+/**
+ * Result of probing a pumlsrv launcher.
+ *
+ * `detail` explains a failure in a form suitable for an error message.
+ */
+interface PumlsrvProbeResult {
+  ok: boolean;
+  detail?: string;
+}
+
+/**
+ * Checks whether a pumlsrv launcher can actually run in this environment.
+ *
+ * A launcher file may exist while the server is unusable - for example when
+ * the jar it points at is missing or was built for a newer Java version than
+ * the one on PATH (pumlsrv <= 2.1.1 targeted Java 25, newer releases target
+ * Java 21). `pumlsrv -V` prints the version and exits without starting a
+ * server, so it is a cheap smoke test for the whole launcher -> java -> jar
+ * chain.
+ */
+async function probePumlsrv(binary: string): Promise<PumlsrvProbeResult> {
   try {
-    const result = child_process
-      .execFileSync("which", ["pumlsrv"], { encoding: "utf-8", timeout: 5000 })
-      .trim();
-    if (result && fs.existsSync(result)) {
-      return result;
+    await execFileAsync(binary, ["-V"], { timeout: 10000, encoding: "utf-8" });
+    return { ok: true };
+  } catch (err) {
+    const failure = err as {
+      stdout?: string;
+      stderr?: string;
+      code?: unknown;
+      message?: string;
+    };
+    if (typeof failure.code === "number") {
+      const output = `${failure.stderr ?? ""}${failure.stdout ?? ""}`.trim();
+      return {
+        ok: false,
+        detail:
+          output.length > 0 ? output : `exited with code ${String(failure.code)}`,
+      };
+    }
+    return {
+      ok: false,
+      detail: failure.message ?? String(err),
+    };
+  }
+}
+
+/** The launcher path the extension installs to. */
+function installedLauncherPath(): string {
+  return path.join(getPumlsrvBinDir(), "pumlsrv");
+}
+
+/** Formats a probe's failure detail for an error message, or "" if it has none. */
+function probeDetailSuffix(probe: PumlsrvProbeResult): string {
+  if (probe.detail === undefined) {
+    return "";
+  }
+  return `: ${probe.detail}`;
+}
+
+/** Formats a previously recorded probe failure for an error message, or "" if none. */
+function probeFailureSuffix(reason: string | undefined): string {
+  if (reason === undefined) {
+    return "";
+  }
+  return ` (${reason})`;
+}
+
+/** Reason the last {@link findPumlsrvBinary} probe failed, if any. */
+let lastProbeFailure: string | undefined;
+
+async function findPumlsrvBinary(): Promise<string | undefined> {
+  lastProbeFailure = undefined;
+  const candidates: string[] = [];
+
+  // Check PATH via 'which' (avoids spawning a shell)
+  try {
+    const { stdout } = await execFileAsync("which", ["pumlsrv"], {
+      encoding: "utf-8",
+      timeout: 5000,
+    });
+    const result = stdout.trim();
+    if (result) {
+      candidates.push(result);
     }
   } catch {
     // not found on PATH
   }
 
   // Check XDG_BIN_HOME or ~/.local/bin
-  const candidate = path.join(getPumlsrvBinDir(), "pumlsrv");
-  if (fs.existsSync(candidate)) {
-    return candidate;
+  candidates.push(installedLauncherPath());
+
+  // Only report an installation that actually works; a stale or broken
+  // launcher (see probePumlsrv) must trigger a reinstall instead of being
+  // reported as "already installed".
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      if (fs.existsSync(candidate)) {
+        const probe = await probePumlsrv(candidate);
+        if (probe.ok) {
+          return candidate;
+        }
+        lastProbeFailure = `${candidate}: ${probe.detail ?? "did not run"}`;
+      }
+    }
   }
 
   return undefined;
 }
+
+/**
+ * Whether the "install pumlsrv?" prompt has already been shown in this
+ * session.
+ *
+ * Rendering must never re-open the modal over and over: when the user
+ * declines, or the installation fails, every subsequent render would ask
+ * again and the dialog would appear to be stuck in an endless loop. The
+ * explicit "PlantUMLHelpers: Install pumlsrv" command bypasses this flag, so
+ * the user can always retry a failed installation from there.
+ */
+let installPromptShown = false;
 
 async function runInstallWithProgress(): Promise<void> {
   await vscode.window.withProgress(
@@ -130,12 +234,14 @@ async function runInstallWithProgress(): Promise<void> {
   );
 }
 
-export function isPumlsrvInstalled(): boolean {
-  return findPumlsrvBinary() !== undefined;
+export async function isPumlsrvInstalled(): Promise<boolean> {
+  return (await findPumlsrvBinary()) !== undefined;
 }
 
 export async function installPumlsrvManually(): Promise<void> {
-  if (isPumlsrvInstalled()) {
+  // An explicit install request always gets a fresh attempt: it bypasses the
+  // automatic-prompt flag entirely.
+  if (await isPumlsrvInstalled()) {
     void vscode.window.showInformationMessage("pumlsrv is already installed.");
     return;
   }
@@ -147,16 +253,21 @@ export async function installPumlsrvManually(): Promise<void> {
     );
     return;
   }
-  if (findPumlsrvBinary() === undefined) {
-    void vscode.window.showErrorMessage(
-      `pumlsrv installation failed: binary not found after install. ` +
-        `Expected location: ${getPumlsrvBinDir()}`
-    );
-  } else {
+  const launcher = installedLauncherPath();
+  const probe = fs.existsSync(launcher)
+    ? await probePumlsrv(launcher)
+    : { ok: false, detail: "launcher not found" };
+  if (probe.ok) {
     void vscode.window.showInformationMessage(
       "pumlsrv installed successfully."
     );
     void vscode.commands.executeCommand("markdown.preview.refresh");
+  } else {
+    void vscode.window.showErrorMessage(
+      `pumlsrv installation failed: ${launcher} cannot be started` +
+        `${probeDetailSuffix(probe)}. ` +
+        "Make sure Java 21 or newer is available on PATH."
+    );
   }
 }
 
@@ -220,9 +331,22 @@ async function doEnsurePumlsrvRunning(): Promise<void> {
     return;
   }
 
-  let binary = findPumlsrvBinary();
+  let binary = await findPumlsrvBinary();
 
   if (binary === undefined) {
+    const probeFailure = lastProbeFailure;
+    if (installPromptShown) {
+      // The prompt was already answered (or installation already failed) in
+      // this session. Do not show the modal again - every render would
+      // re-open it and the dialog would loop endlessly.
+      throw new Error(
+        "pumlsrv is not installed or cannot be started. " +
+          "Use the 'PlantUMLHelpers: Install pumlsrv' command to install it." +
+          probeFailureSuffix(probeFailure)
+      );
+    }
+    installPromptShown = true;
+
     const choice = await vscode.window.showInformationMessage(
       "pumlsrv is not installed. Install it now?",
       { modal: true },
@@ -235,13 +359,30 @@ async function doEnsurePumlsrvRunning(): Promise<void> {
       );
     }
 
-    await runInstallWithProgress();
+    try {
+      await runInstallWithProgress();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      void vscode.window.showErrorMessage(
+        `pumlsrv installation failed: ${message}`
+      );
+      throw new Error(`pumlsrv installation failed: ${message}`, {
+        cause: err,
+      });
+    }
 
-    binary = findPumlsrvBinary();
-    if (binary === undefined) {
+    // Verify the launcher we just wrote directly instead of re-resolving
+    // PATH: a stale launcher earlier on PATH must not shadow the fresh
+    // installation and put us back into the install loop.
+    const launcher = installedLauncherPath();
+    const probe = await probePumlsrv(launcher);
+    if (probe.ok) {
+      binary = launcher;
+    } else {
       throw new Error(
-        "pumlsrv installation succeeded but binary not found. " +
-          `Expected location: ${getPumlsrvBinDir()}`
+        `pumlsrv was installed to ${launcher} but cannot be started` +
+          `${probeDetailSuffix(probe)}. ` +
+          "Make sure Java 21 or newer is available on PATH."
       );
     }
   }

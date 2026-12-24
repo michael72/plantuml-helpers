@@ -142,7 +142,7 @@ note right of [PlantUML Service]
   Handles HTTP communication
   Supports different server types
   Encodes and sanitizes internally
-  Caches rendered SVGs for markdown
+  Caches rendered SVGs for preview and markdown
 end note
 
 note right of [SVG Sanitizer]

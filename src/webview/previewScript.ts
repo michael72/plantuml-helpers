@@ -1,11 +1,17 @@
 /* v8 ignore start - this webview script is not tested */
-/* global document */
+/* global document, window, acquireVsCodeApi */
 
 /**
  * VS Code API interface for webview communication.
  */
 interface VsCodeApi {
-  postMessage(message: { command: string }): void;
+  postMessage(message: { command: string } | { type: "ready" }): void;
+}
+
+interface HostMessage {
+  type?: string;
+  svg?: string;
+  message?: string;
 }
 
 declare function acquireVsCodeApi(): VsCodeApi;
@@ -43,6 +49,11 @@ class ZoomController {
     this.applyZoom();
   }
 
+  /** Re-applies the current zoom, e.g. after the diagram was replaced. */
+  refresh(): void {
+    this.applyZoom();
+  }
+
   private applyZoom(): void {
     if (this.wrapper && this.svgContainer) {
       // Apply the scale transform
@@ -67,11 +78,93 @@ class ZoomController {
 }
 
 /**
- * Initialize the preview panel controls.
+ * Initialize the preview panel controls and the host message listener.
  */
 function initPreviewControls(): void {
   const vscode = acquireVsCodeApi();
   const zoomController = new ZoomController();
+
+  const wrapper = document.getElementById("zoom-wrapper");
+  const svgContainer = document.getElementById("svg-container");
+  const status = document.getElementById("status");
+
+  const showStatus = (): void => {
+    if (status) {
+      status.hidden = false;
+      status.replaceChildren();
+    }
+    if (wrapper) {
+      wrapper.hidden = true;
+    }
+  };
+
+  const renderSvg = (svg: string): void => {
+    if (!svgContainer) {
+      return;
+    }
+    // The host sanitizes the SVG before sending it; the CSP is the second
+    // line of defense against injected scripts.
+    svgContainer.innerHTML = svg;
+    if (status) {
+      status.hidden = true;
+    }
+    if (wrapper) {
+      wrapper.hidden = false;
+    }
+    // Keep the current zoom level but recalculate the scroll area for the
+    // new diagram size.
+    zoomController.refresh();
+  };
+
+  const showLoading = (): void => {
+    showStatus();
+    if (!status) {
+      return;
+    }
+    const box = document.createElement("div");
+    box.className = "loading";
+    const spinner = document.createElement("div");
+    spinner.className = "spinner";
+    const text = document.createElement("div");
+    text.textContent = "Generating diagram...";
+    box.append(spinner, text);
+    status.append(box);
+  };
+
+  const showError = (message: string): void => {
+    showStatus();
+    if (!status) {
+      return;
+    }
+    const box = document.createElement("div");
+    box.className = "error-box";
+    const icon = document.createElement("div");
+    icon.className = "error-icon";
+    icon.textContent = "⚠️";
+    const text = document.createElement("div");
+    text.className = "error-message";
+    // textContent rather than innerHTML: the message is untrusted.
+    text.textContent = message;
+    box.append(icon, text);
+    status.append(box);
+  };
+
+  window.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data as HostMessage;
+    switch (data.type) {
+      case "svg":
+        renderSvg(data.svg ?? "");
+        break;
+      case "loading":
+        showLoading();
+        break;
+      case "error":
+        showError(data.message ?? "");
+        break;
+      default:
+        break;
+    }
+  });
 
   // Zoom controls
   document.getElementById("btn-zoom-in")?.addEventListener("click", () => {
@@ -94,6 +187,9 @@ function initPreviewControls(): void {
   document.getElementById("btn-reset-arrows")?.addEventListener("click", () => {
     vscode.postMessage({ command: "resetArrows" });
   });
+
+  // Tell the host we are ready to receive state updates.
+  vscode.postMessage({ type: "ready" });
 }
 
 // Initialize when DOM is ready

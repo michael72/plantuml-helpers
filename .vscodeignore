@@ -24,5 +24,6 @@ eslint.config.js
 LICENSE
 AGENTS.md
 Architecture.md
+graphify-out/**
 
 

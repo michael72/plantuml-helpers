@@ -1,5 +1,12 @@
 import * as https from "https";
 import * as http from "http";
+import * as zlib from "zlib";
+import { promisify } from "util";
+
+const gunzip = promisify(zlib.gunzip);
+const inflate = promisify(zlib.inflate);
+const inflateRaw = promisify(zlib.inflateRaw);
+const brotliDecompress = promisify(zlib.brotliDecompress);
 
 /**
  * Options for HTTP requests.
@@ -51,6 +58,39 @@ export function resolveRedirectUrl(
 }
 
 /**
+ * Decodes a response body according to its Content-Encoding header.
+ *
+ * SVG responses are large, verbose XML; asking the server to compress them
+ * cuts the bytes transferred over the network several-fold. Node's http
+ * module performs no automatic decompression, so it has to happen here.
+ */
+export async function decodeResponseBody(
+  body: Buffer,
+  contentEncoding: string | undefined,
+): Promise<string> {
+  const encoding = (contentEncoding ?? "").trim().toLowerCase();
+  if (encoding === "" || encoding === "identity" || body.length === 0) {
+    return body.toString("utf8");
+  }
+  if (encoding === "gzip" || encoding === "x-gzip") {
+    return (await gunzip(body)).toString("utf8");
+  }
+  if (encoding === "deflate") {
+    try {
+      return (await inflate(body)).toString("utf8");
+    } catch {
+      // Some servers send raw deflate (RFC 1951) instead of zlib-wrapped
+      // deflate (RFC 1950) despite the header saying "deflate".
+      return (await inflateRaw(body)).toString("utf8");
+    }
+  }
+  if (encoding === "br") {
+    return (await brotliDecompress(body)).toString("utf8");
+  }
+  throw new Error(`Unsupported Content-Encoding: ${encoding}`);
+}
+
+/**
  * Formats a consistent error message for request failures.
  */
 function formatRequestError(message: string): string {
@@ -90,7 +130,12 @@ function makeRequest(
       port: parsedUrl.port || undefined,
       path: parsedUrl.pathname + parsedUrl.search,
       method,
-      headers: options?.headers,
+      headers: {
+        // Node does not decompress automatically; decodeResponseBody does.
+        // Caller-supplied headers win so this can be overridden.
+        "Accept-Encoding": "gzip, deflate, br",
+        ...options?.headers,
+      },
     };
 
     const request = protocol.request(requestOptions, (response) => {
@@ -120,13 +165,17 @@ function makeRequest(
         return;
       }
 
-      let data = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => {
-        data += chunk;
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
       });
       response.on("end", () => {
-        resolve(data);
+        decodeResponseBody(
+          Buffer.concat(chunks),
+          response.headers["content-encoding"],
+        )
+          .then(resolve)
+          .catch(reject);
       });
       response.on("error", reject);
     });

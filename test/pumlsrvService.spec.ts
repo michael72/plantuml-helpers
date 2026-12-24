@@ -1,8 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as vscode from "vscode";
 import {
   NodeProcessRunner,
   setProcessRunner,
   resetProcessRunner,
+  ensurePumlsrvRunning,
 } from "../src/pumlsrvService.js";
 import {
   FakeProcessRunner,
@@ -116,6 +121,51 @@ describe("ProcessRunner", () => {
       fake.spawn("b", [], {});
       expect(fake.lastHandle).not.toBe(h1);
       expect(fake.lastCall?.command).toBe("b");
+    });
+  });
+
+  describe("automatic install prompt", () => {
+    let binDir: string;
+    const originalPath = process.env["PATH"];
+    const originalBinHome = process.env["XDG_BIN_HOME"];
+
+    beforeEach(() => {
+      binDir = fs.mkdtempSync(path.join(os.tmpdir(), "pumlsrv-test-"));
+      // Make sure no pumlsrv is found, neither on PATH nor in the
+      // extension-managed bin directory, so the install prompt is reached.
+      process.env["PATH"] = "/nonexistent";
+      process.env["XDG_BIN_HOME"] = binDir;
+      vi.mocked(vscode.window.showInformationMessage).mockReset();
+    });
+
+    afterEach(() => {
+      if (originalPath === undefined) {
+        delete process.env["PATH"];
+      } else {
+        process.env["PATH"] = originalPath;
+      }
+      if (originalBinHome === undefined) {
+        delete process.env["XDG_BIN_HOME"];
+      } else {
+        process.env["XDG_BIN_HOME"] = originalBinHome;
+      }
+      fs.rmSync(binDir, { recursive: true, force: true });
+    });
+
+    it("asks at most once per session when the user declines", async () => {
+      vi.mocked(vscode.window.showInformationMessage).mockResolvedValue(
+        undefined
+      );
+
+      await expect(ensurePumlsrvRunning()).rejects.toThrow(
+        /pumlsrv is not installed/
+      );
+      await expect(ensurePumlsrvRunning()).rejects.toThrow(
+        /PlantUMLHelpers: Install pumlsrv/
+      );
+
+      // The second render must fail fast instead of re-opening the modal.
+      expect(vscode.window.showInformationMessage).toHaveBeenCalledTimes(1);
     });
   });
 });

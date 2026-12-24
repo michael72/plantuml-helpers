@@ -20,6 +20,8 @@ import {
 let lastDiagramText: string | undefined;
 let updateTimeout: ReturnType<typeof setTimeout> | undefined;
 const UPDATE_DELAY_MS = 100; // Debounce delay
+// Monotonic id of the latest preview render; older responses are discarded.
+let previewRequestId = 0;
 
 // this method is called when your extension is activated
 // your extension is activated the very first time the command is executed
@@ -174,10 +176,19 @@ async function updatePreview(
 
   panel.showLoading();
 
+  // Requests are debounced but still asynchronous: a slow render of an older
+  // diagram must not overwrite a newer one when it finishes late.
+  const requestId = ++previewRequestId;
   try {
     const svg = await fetchSvg(diagramText);
+    if (requestId !== previewRequestId) {
+      return;
+    }
     panel.updateSvg(svg);
   } catch (error) {
+    if (requestId !== previewRequestId) {
+      return;
+    }
     const message =
       error instanceof Error ? error.message : "Unknown error occurred";
     panel.showError(message);
