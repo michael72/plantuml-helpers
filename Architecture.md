@@ -391,9 +391,9 @@ end note
 
 A diagram in markdown is either a fenced ` ```plantuml ` block (the source) or
 an image reference to a rendered `.svg` file. A rendered image links to its
-source through the matching `.puml` file with the same name and folder. A
-provenance marker is only needed above a fenced block whose source lives
-somewhere else, so _Integrate_ can write the original file back:
+source through the matching `.puml` file with the same name and folder.
+_Integrate_ always writes a provenance marker above the fenced block it
+creates, so _Extract_ writes the block back to the same `.puml` file:
 
 ````markdown
 <!-- plantuml-source: plantuml/readme_01_overview.puml -->
@@ -403,6 +403,10 @@ A -> B
 @enduml
 ```
 ````
+
+Image and marker targets are resolved relative to the markdown file and must
+stay inside its folder; a marker must additionally name a `.puml` file.
+_Integrate_ and _Extract_ refuse anything else.
 
 An image label that _Extract_ cannot derive from the diagram's `@startuml
 <name>` or the file name is stored in the marker as `label="..."`, so the

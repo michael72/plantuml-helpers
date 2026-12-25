@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { MARKDOWN_EXTENSIONS } from "../fileTypes.js";
+import { errorMessage } from "../messages.js";
 
 /**
  * Collects markdown files from files and directories given on the command
@@ -86,9 +87,4 @@ function walkDirectory(
       collection.files.push(child);
     }
   }
-}
-
-function errorMessage(error: unknown): string {
-  /* v8 ignore next -- fs errors are Error instances. */
-  return error instanceof Error ? error.message : String(error);
 }

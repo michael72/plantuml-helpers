@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -146,7 +147,10 @@ describe("integrateReferences", () => {
     mkdirSync(join(dir, "diagrams"));
     writeFileSync(join(dir, "diagrams", "my diagram.puml"), DIAGRAM);
 
-    const result = integrateReferences("![my diagram](diagrams/my%20diagram.svg)", dir);
+    const result = integrateReferences(
+      "![my diagram](diagrams/my%20diagram.svg)",
+      dir
+    );
 
     expect(result.text).toBe(
       lines(
@@ -197,6 +201,76 @@ describe("integrateReferences", () => {
     expect(result.text).toBe(text);
     expect(result.warnings).toEqual(['"diagram.svg": no .puml source found']);
   });
+
+  it("refuses a marker source outside the markdown folder", () => {
+    mkdirSync(join(dir, "docs", "inner"), { recursive: true });
+    writeFileSync(join(dir, "escaped.puml"), DIAGRAM);
+    const markdownDir = join(dir, "docs", "inner");
+    const text = lines(
+      "<!-- plantuml-source: ../../escaped.puml -->",
+      "![escaped](escaped.svg)"
+    );
+
+    const result = integrateReferences(text, markdownDir);
+
+    expect(result.text).toBe(text);
+    expect(result.changed).toBe(0);
+    expect(result.warnings).toEqual([
+      'marker source "../../escaped.puml" is outside the markdown folder',
+    ]);
+  });
+
+  it("refuses a marker source that is not a .puml file", () => {
+    writeFileSync(join(dir, "secret.txt"), "secret");
+    const text = lines(
+      "<!-- plantuml-source: secret.txt -->",
+      "![d](diagram.svg)"
+    );
+
+    const result = integrateReferences(text, dir);
+
+    expect(result.text).toBe(text);
+    expect(result.changed).toBe(0);
+    expect(result.warnings).toEqual([
+      'marker source "secret.txt" is not a .puml file',
+    ]);
+  });
+
+  it("refuses an image source outside the markdown folder", () => {
+    mkdirSync(join(dir, "docs", "inner"), { recursive: true });
+    writeFileSync(join(dir, "escaped.puml"), DIAGRAM);
+    const markdownDir = join(dir, "docs", "inner");
+    const text = "![escaped](../../escaped.svg)";
+
+    const result = integrateReferences(text, markdownDir);
+
+    expect(result.text).toBe(text);
+    expect(result.changed).toBe(0);
+    expect(result.warnings).toEqual([
+      'source "../../escaped.puml" is outside the markdown folder',
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses an image source that links outside the markdown folder",
+    () => {
+      const outside = join(dir, "outside.puml");
+      writeFileSync(outside, DIAGRAM);
+      const markdownDir = join(dir, "docs");
+      mkdirSync(markdownDir);
+      writeFileSync(join(markdownDir, "escaped.svg"), "<svg/>");
+      symlinkSync(outside, join(markdownDir, "escaped.puml"));
+      const text = "![escaped](escaped.svg)";
+
+      const result = integrateReferences(text, markdownDir);
+
+      expect(result.text).toBe(text);
+      expect(result.changed).toBe(0);
+      expect(result.warnings).toEqual([
+        'source "escaped.puml" is outside the markdown folder',
+      ]);
+    }
+  );
 
   it("warns about an image that is not alone on its line", () => {
     writeFileSync(join(dir, "diagram.puml"), DIAGRAM);
@@ -508,9 +582,7 @@ describe("extractReferences", () => {
       documentName: "doc",
     });
 
-    expect(result.text).toBe(
-      lines("  ![doc_01](plantuml/doc_01.svg)")
-    );
+    expect(result.text).toBe(lines("  ![doc_01](plantuml/doc_01.svg)"));
   });
 
   it("honours a custom diagrams folder", async () => {
@@ -522,9 +594,7 @@ describe("extractReferences", () => {
       folder: "assets/diagrams",
     });
 
-    expect(result.text).toBe(
-      lines("![doc_01](assets/diagrams/doc_01.svg)")
-    );
+    expect(result.text).toBe(lines("![doc_01](assets/diagrams/doc_01.svg)"));
     expect(existsSync(join(dir, "assets", "diagrams", "doc_01.svg"))).toBe(
       true
     );
@@ -554,9 +624,7 @@ describe("extractReferences", () => {
       folder: "my diagrams",
     });
 
-    expect(result.text).toBe(
-      lines("![doc_01](my%20diagrams/doc_01.svg)")
-    );
+    expect(result.text).toBe(lines("![doc_01](my%20diagrams/doc_01.svg)"));
     expect(existsSync(join(dir, "my diagrams", "doc_01.svg"))).toBe(true);
   });
 
@@ -569,14 +637,89 @@ describe("extractReferences", () => {
       dryRun: true,
     });
 
-    expect(result.text).toBe(
-      lines("![doc_01](plantuml/doc_01.svg)")
-    );
+    expect(result.text).toBe(lines("![doc_01](plantuml/doc_01.svg)"));
     expect(result.changed).toBe(1);
     expect(result.written).toEqual([]);
     expect(renderSvg).not.toHaveBeenCalled();
     expect(existsSync(join(dir, "plantuml"))).toBe(false);
   });
+
+  it("refuses a marker source outside the markdown folder", async () => {
+    const renderSvg = vi.fn().mockResolvedValue("<svg/>");
+    mkdirSync(join(dir, "docs", "inner"), { recursive: true });
+    const markdownDir = join(dir, "docs", "inner");
+    const text = lines(
+      "<!-- plantuml-source: ../../escaped.puml -->",
+      "```plantuml",
+      "@startuml",
+      "@enduml",
+      "```"
+    );
+
+    const result = await extractReferences(text, markdownDir, renderSvg, {
+      documentName: "doc",
+    });
+
+    expect(result.text).toBe(text);
+    expect(result.changed).toBe(0);
+    expect(result.warnings).toEqual([
+      'marker source "../../escaped.puml" is outside the markdown folder',
+    ]);
+    expect(existsSync(join(dir, "escaped.puml"))).toBe(false);
+    expect(existsSync(join(dir, "escaped.svg"))).toBe(false);
+    expect(renderSvg).not.toHaveBeenCalled();
+  });
+
+  it("refuses a marker source that is not a .puml file", async () => {
+    const renderSvg = vi.fn().mockResolvedValue("<svg/>");
+    const text = lines(
+      "<!-- plantuml-source: secret.txt -->",
+      "```plantuml",
+      "@startuml",
+      "@enduml",
+      "```"
+    );
+
+    const result = await extractReferences(text, dir, renderSvg, {
+      documentName: "doc",
+    });
+
+    expect(result.text).toBe(text);
+    expect(result.warnings).toEqual([
+      'marker source "secret.txt" is not a .puml file',
+    ]);
+    expect(renderSvg).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a marker source that links outside the markdown folder",
+    async () => {
+      const renderSvg = vi.fn().mockResolvedValue("<svg/>");
+      const outside = join(dir, "outside.puml");
+      writeFileSync(outside, "original");
+      const markdownDir = join(dir, "docs");
+      mkdirSync(markdownDir);
+      symlinkSync(outside, join(markdownDir, "link.puml"));
+      const text = lines(
+        "<!-- plantuml-source: link.puml -->",
+        "```plantuml",
+        "@startuml",
+        "@enduml",
+        "```"
+      );
+
+      const result = await extractReferences(text, markdownDir, renderSvg, {
+        documentName: "doc",
+      });
+
+      expect(result.text).toBe(text);
+      expect(result.warnings).toEqual([
+        'marker source "link.puml" is outside the markdown folder',
+      ]);
+      expect(readFileSync(outside, "utf8")).toBe("original");
+      expect(renderSvg).not.toHaveBeenCalled();
+    }
+  );
 
   it("keeps the block when rendering fails", async () => {
     const renderSvg = vi.fn().mockRejectedValue(new Error("server down"));
@@ -592,6 +735,7 @@ describe("extractReferences", () => {
       '"plantuml/doc_01.puml": could not render (server down)',
     ]);
     expect(existsSync(join(dir, "plantuml", "doc_01.svg"))).toBe(false);
+    expect(existsSync(join(dir, "plantuml", "doc_01.puml"))).toBe(false);
   });
 
   it("reports a non-Error render failure", async () => {
@@ -633,7 +777,6 @@ describe("extractReferences", () => {
 
     expect(result.text).toBe(text);
     expect(result.warnings[0]).toContain("could not write");
-    expect(renderSvg).not.toHaveBeenCalled();
   });
 
   it("ignores non-PlantUML fences and images", async () => {

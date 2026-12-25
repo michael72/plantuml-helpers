@@ -19,6 +19,7 @@ import {
 import { collectMarkdownFiles } from "./markdown/markdownFiles.js";
 import { renderSvgFromServer } from "./serverRender.js";
 import { sanitizeSvg } from "./svgSanitizer.js";
+import { errorMessage, plural } from "./messages.js";
 
 /** Server used by `pumlfmt extract` when no `--server` is given. */
 const DEFAULT_SERVER = "https://www.plantuml.com/plantuml";
@@ -270,15 +271,15 @@ function reportDiagramResult(
     process.stdout.write(`unchanged  ${file}\n`);
   } else if (check) {
     process.stdout.write(
-      `would ${command}  ${file} (${count(result.changed, "diagram")})\n`
+      `would ${command}  ${file} (${plural(result.changed, "diagram")})\n`
     );
   } else {
     const written =
       command === "extract"
-        ? `, ${count(result.written.length, "svg file")}`
+        ? `, ${plural(result.written.length, "svg file")}`
         : "";
     process.stdout.write(
-      `${command === "integrate" ? "integrated" : "extracted"}  ${file} (${count(
+      `${command === "integrate" ? "integrated" : "extracted"}  ${file} (${plural(
         result.changed,
         "diagram"
       )}${written})\n`
@@ -322,7 +323,7 @@ function processFile(
     process.stdout.write(`unchanged  ${file}\n`);
   } else if (check) {
     process.stdout.write(
-      `would format  ${file} (${count(result.changed, "diagram")})\n`
+      `would format  ${file} (${plural(result.changed, "diagram")})\n`
     );
   } else {
     try {
@@ -332,18 +333,10 @@ function processFile(
       return undefined;
     }
     process.stdout.write(
-      `formatted  ${file} (${count(result.changed, "diagram")})\n`
+      `formatted  ${file} (${plural(result.changed, "diagram")})\n`
     );
   }
   return result;
-}
-
-function count(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 function readVersion(): string {

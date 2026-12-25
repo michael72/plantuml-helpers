@@ -140,6 +140,7 @@ needed and re-extracting overwrites the same files.
 
 Only image references (not plain links) are integrated, and an image must be
 alone on its line. References inside code blocks and remote URLs are ignored.
+Image and marker targets must stay inside the markdown file's folder.
 
 ## Configuration
 

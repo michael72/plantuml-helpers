@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { errorMessage } from "../messages.js";
 import {
   buildDiagramStem,
   DEFAULT_DIAGRAM_FOLDER,
@@ -255,16 +256,24 @@ function planIntegrate(
   }
 
   const marker = findMarkerAbove(text, reference.spanStart);
-  const source =
+  const lookup =
     marker === undefined
-      ? replaceExtension(resolveTarget(markdownDir, parts.path), PUML_EXTENSION)
-      : resolveTarget(markdownDir, marker.target);
+      ? resolveImageSource(markdownDir, parts.path)
+      : resolveMarkerSource(markdownDir, marker.target);
+  if (lookup.kind === "problem") {
+    return {
+      found: true,
+      replacement: undefined,
+      warning: lookup.message,
+    };
+  }
+  const source = lookup.path;
 
   if (!fileExists(source)) {
     return {
       found: true,
       replacement: undefined,
-      warning: `${describe(reference)}: no ${PUML_EXTENSION} source found`,
+      warning: `${quotePath(reference.target)}: no ${PUML_EXTENSION} source found`,
     };
   }
 
@@ -273,7 +282,7 @@ function planIntegrate(
     return {
       found: true,
       replacement: undefined,
-      warning: `${describe(reference)}: image is not alone on its line`,
+      warning: `${quotePath(reference.target)}: image is not alone on its line`,
     };
   }
 
@@ -284,7 +293,7 @@ function planIntegrate(
     return {
       found: true,
       replacement: undefined,
-      warning: `${describe(reference)}: could not read ${source} (${errorMessage(
+      warning: `${quotePath(reference.target)}: could not read ${source} (${errorMessage(
         error
       )})`,
     };
@@ -292,7 +301,7 @@ function planIntegrate(
 
   const target = markdownRelative(markdownDir, source);
   const label =
-    reference.label.length > 0 ? reference.label : marker?.label ?? "";
+    reference.label.length > 0 ? reference.label : (marker?.label ?? "");
   const block = fenceBlock(sourceText, indent, eol);
   const markerIndent =
     marker === undefined ? "" : indentationAt(text, marker.start);
@@ -328,17 +337,27 @@ async function planExtract(
   context: ExtractContext
 ): Promise<DiagramPlan> {
   const marker = findMarkerAbove(text, fence.start);
-  const source =
-    marker === undefined
-      ? path.join(
-          context.diagramsDir,
-          `${buildDiagramStem(
-            context.documentName,
-            index,
-            diagramNameFromSource(fence.body)
-          )}${PUML_EXTENSION}`
-        )
-      : resolveTarget(context.markdownDir, marker.target);
+  let source: string;
+  if (marker === undefined) {
+    source = path.join(
+      context.diagramsDir,
+      `${buildDiagramStem(
+        context.documentName,
+        index,
+        diagramNameFromSource(fence.body)
+      )}${PUML_EXTENSION}`
+    );
+  } else {
+    const lookup = resolveMarkerSource(context.markdownDir, marker.target);
+    if (lookup.kind === "problem") {
+      return {
+        found: true,
+        replacement: undefined,
+        warning: lookup.message,
+      };
+    }
+    source = lookup.path;
+  }
   const svgFile = replaceExtension(source, SVG_EXTENSION);
   const target = markdownRelative(context.markdownDir, source);
   const image = markdownRelative(context.markdownDir, svgFile);
@@ -356,6 +375,18 @@ async function planExtract(
   }
 
   const sourceText = normalizeSource(fence.body);
+
+  let svg: string;
+  try {
+    svg = await context.renderSvg(sourceText);
+  } catch (error) {
+    return {
+      found: true,
+      replacement: undefined,
+      warning: `${quotePath(target)}: could not render (${errorMessage(error)})`,
+    };
+  }
+
   try {
     if (!context.fileExists(source)) {
       fs.mkdirSync(path.dirname(source), { recursive: true });
@@ -365,20 +396,7 @@ async function planExtract(
     return {
       found: true,
       replacement: undefined,
-      warning: `${describeSource(target)}: could not write ${source} (${errorMessage(
-        error
-      )})`,
-    };
-  }
-
-  let svg: string;
-  try {
-    svg = await context.renderSvg(sourceText);
-  } catch (error) {
-    return {
-      found: true,
-      replacement: undefined,
-      warning: `${describeSource(target)}: could not render (${errorMessage(
+      warning: `${quotePath(target)}: could not write ${source} (${errorMessage(
         error
       )})`,
     };
@@ -390,7 +408,7 @@ async function planExtract(
     return {
       found: true,
       replacement: undefined,
-      warning: `${describeSource(target)}: could not write ${svgFile} (${errorMessage(
+      warning: `${quotePath(target)}: could not write ${svgFile} (${errorMessage(
         error
       )})`,
     };
@@ -418,6 +436,105 @@ function countPlans(plans: DiagramPlan[]): {
 
 function resolveTarget(markdownDir: string, targetPath: string): string {
   return path.resolve(markdownDir, decodeTargetPath(targetPath));
+}
+
+type SourceLookup =
+  { kind: "source"; path: string } | { kind: "problem"; message: string };
+
+/**
+ * Resolves the `.puml` source that belongs to an image reference. The source
+ * has to be the image's sibling inside the markdown folder.
+ */
+function resolveImageSource(
+  markdownDir: string,
+  imagePath: string
+): SourceLookup {
+  const source = replaceExtension(
+    resolveTarget(markdownDir, imagePath),
+    PUML_EXTENSION
+  );
+  if (!isInside(markdownDir, source)) {
+    return {
+      kind: "problem",
+      message: `source ${quotePath(
+        markdownRelative(markdownDir, source)
+      )} is outside the markdown folder`,
+    };
+  }
+  return { kind: "source", path: source };
+}
+
+/**
+ * Resolves a source path recorded in a marker. Marker targets come from the
+ * markdown document, so they must name a `.puml` file inside the markdown
+ * folder; anything else could read or overwrite arbitrary files.
+ */
+function resolveMarkerSource(
+  markdownDir: string,
+  targetPath: string
+): SourceLookup {
+  const decoded = decodeTargetPath(targetPath);
+  if (targetExtension(decoded) !== PUML_EXTENSION) {
+    return {
+      kind: "problem",
+      message: `marker source ${quotePath(targetPath)} is not a .puml file`,
+    };
+  }
+  const resolved = path.resolve(markdownDir, decoded);
+  if (!isInside(markdownDir, resolved)) {
+    return {
+      kind: "problem",
+      message: `marker source ${quotePath(
+        targetPath
+      )} is outside the markdown folder`,
+    };
+  }
+  return { kind: "source", path: resolved };
+}
+
+/**
+ * True when `target` is `root` itself or lies below it, after resolving
+ * symlinks in the parts of both paths that already exist.
+ */
+function isInside(root: string, target: string): boolean {
+  const realRoot = canonicalPath(root);
+  const realTarget = canonicalPath(target);
+  /* v8 ignore next 3 -- canonicalPath resolves every absolute path. */
+  if (realRoot === undefined || realTarget === undefined) {
+    return false;
+  }
+  const relative = path.relative(realRoot, realTarget);
+  return (
+    relative.length === 0 ||
+    (!path.isAbsolute(relative) &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`))
+  );
+}
+
+/**
+ * Resolves symlinks in the longest existing prefix of `filePath`, so a link
+ * cannot make an outside file look contained. Returns undefined when no part
+ * of the path can be resolved.
+ */
+function canonicalPath(filePath: string): string | undefined {
+  let existing = filePath;
+  const rest: string[] = [];
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    /* v8 ignore next 3 -- absolute paths always reach an existing root. */
+    if (parent === existing) {
+      return undefined;
+    }
+    rest.unshift(path.basename(existing));
+    existing = parent;
+  }
+  try {
+    return path.join(fs.realpathSync(existing), ...rest);
+  } catch {
+    /* v8 ignore next -- the prefix was just found by existsSync. */
+    return undefined;
+  }
 }
 
 function diagramDirectory(markdownDir: string, folder: string): string {
@@ -510,16 +627,8 @@ function fenceMarker(source: string): string {
   return "`".repeat(longest + 1);
 }
 
-function describe(reference: MarkdownReference): string {
-  return `"${reference.target}"`;
-}
-
-function describeSource(target: string): string {
-  return `"${target}"`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function quotePath(value: string): string {
+  return `"${value}"`;
 }
 
 /** Applies the replacements of the planned diagrams from the end backwards. */

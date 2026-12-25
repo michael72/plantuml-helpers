@@ -234,7 +234,7 @@ async function runInstallWithProgress(): Promise<void> {
   );
 }
 
-export async function isPumlsrvInstalled(): Promise<boolean> {
+async function isPumlsrvInstalled(): Promise<boolean> {
   return (await findPumlsrvBinary()) !== undefined;
 }
 

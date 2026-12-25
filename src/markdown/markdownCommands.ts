@@ -9,6 +9,7 @@ import {
 } from "./diagramFiles.js";
 import { documentStem } from "./diagramNaming.js";
 import { MARKDOWN_EXTENSIONS } from "../fileTypes.js";
+import { errorMessage, plural } from "../messages.js";
 import { collectMarkdownFiles, isMarkdownFile } from "./markdownFiles.js";
 import { fetchSvg } from "../plantumlService.js";
 import { addTheme } from "../themeService.js";
@@ -259,16 +260,8 @@ function summarizeWarnings(warnings: string[]): string {
     : shown;
 }
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 function progressTitle(mode: Mode): string {
   return mode === "integrate"
     ? "PlantUML: integrating diagram references…"
     : "PlantUML: extracting diagrams…";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
