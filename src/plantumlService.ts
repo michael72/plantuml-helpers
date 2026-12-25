@@ -1,13 +1,11 @@
-import * as zlib from "zlib";
-import { promisify } from "util";
-import { encodePlantUml } from "./plantumlEncoder.js";
 import { sanitizeSvg } from "./svgSanitizer.js";
-import { getServerUrl, getServerType, getRenderMethod } from "./serverConfig.js";
+import {
+  getServerUrl,
+  getServerType,
+  getRenderMethod,
+} from "./serverConfig.js";
 import { ensurePumlsrvRunning } from "./pumlsrvService.js";
-import { httpGet, httpPost } from "./httpClient.js";
-
-/** Async deflate: compressing must not block the extension host. */
-const deflate = promisify(zlib.deflate);
+import { renderSvgFromServer } from "./serverRender.js";
 
 /**
  * Service for fetching PlantUML diagrams from a PlantUML server.
@@ -84,67 +82,18 @@ export async function fetchSvg(diagramText: string): Promise<string> {
     return cached;
   }
 
-  let svg: string;
-  if (getServerType() === "Local pumlsrv") {
+  const localPumlsrv = getServerType() === "Local pumlsrv";
+  if (localPumlsrv) {
     await ensurePumlsrvRunning();
-    svg = await fetchSvgViaPost(diagramText, true);
-  } else if (getRenderMethod() === "post") {
-    svg = await fetchSvgViaPost(diagramText, false);
-  } else {
-    svg = await fetchSvgViaGet(diagramText);
   }
+  const svg = await renderSvgFromServer(diagramText, {
+    serverUrl: getServerUrl(),
+    method: localPumlsrv || getRenderMethod() === "post" ? "post" : "get",
+    compress: localPumlsrv,
+  });
   // The server (and thus its response) is user/workspace-configurable,
   // so the SVG is untrusted input for the preview webviews.
   const sanitized = sanitizeSvg(svg);
   writeCache(key, sanitized);
   return sanitized;
-}
-
-/**
- * Fetches SVG via GET request with the encoded diagram in the URL.
- * Delegates HTTP I/O to httpClient.
- */
-async function fetchSvgViaGet(diagramText: string): Promise<string> {
-  const encoded = encodePlantUml(diagramText);
-  const serverUrl = getServerUrl();
-  const url = `${serverUrl}/svg/${encoded}`;
-  return httpGet(url);
-}
-
-/**
- * Fetches SVG via POST request with the diagram text in the request body.
- * The PlantUML server (Jetty-based) accepts POST requests where the body
- * contains the diagram source as plain text or deflate-compressed bytes.
- *
- * Delegates HTTP I/O to httpClient, keeping body preparation (compression)
- * in this module since that is domain-specific.
- *
- * @param diagramText The PlantUML diagram source text
- * @param compress Whether to deflate-compress the request body
- * @returns Promise resolving to the SVG content
- */
-async function fetchSvgViaPost(
-  diagramText: string,
-  compress: boolean,
-): Promise<string> {
-  const serverUrl = getServerUrl();
-  const postUrl = `${serverUrl}/svg/`;
-
-  let body: Buffer;
-
-  if (compress) {
-    body = await deflate(Buffer.from(diagramText, "utf-8"), { level: 9 });
-  } else {
-    body = Buffer.from(diagramText, "utf-8");
-  }
-
-  const headers: Record<string, string | number> = {
-    "Content-Type": "text/plain",
-    "Content-Length": body.length,
-  };
-  if (compress) {
-    headers["Content-Encoding"] = "deflate";
-  }
-
-  return httpPost(postUrl, body, { headers });
 }

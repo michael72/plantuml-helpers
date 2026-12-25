@@ -107,6 +107,16 @@
         "command": "pumlhelper.installPumlsrv",
         "title": "Install pumlsrv",
         "category": "PlantUMLHelpers"
+      },
+      {
+        "command": "pumlhelper.integrate",
+        "title": "Integrate diagrams (inline .puml sources)",
+        "category": "PlantUMLHelpers"
+      },
+      {
+        "command": "pumlhelper.extract",
+        "title": "Extract diagrams (fenced blocks to .puml/.svg)",
+        "category": "PlantUMLHelpers"
       }
     ],
     "keybindings": [

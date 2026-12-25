@@ -13,6 +13,7 @@ This is a small helper for editing PlantUML files - as a VS Code extension and a
 * Shows a live preview of the diagram at the cursor position, rendered by a PlantUML server.
 * Provides PlantUML language support in the editor: syntax highlighting and keyword/snippet completion for `.puml` (and `.plantuml`, `.iuml`, `.pu`, `.wsd`) files as well as inside ` ```plantuml ` / ` ```puml ` code blocks in markdown.
 * Renders ` ```plantuml ` / ` ```puml ` code blocks inside VS Code's built-in markdown preview.
+* Moves diagrams between markdown and `.puml` files: _Integrate_ inlines the referenced `.puml` sources as fenced blocks, _Extract_ writes fenced blocks to `./plantuml` and links the rendered `.svg` images (see [Diagrams in markdown](#diagrams-in-markdown)).
 * Supports PlantUML themes and different rendering servers (public server, local [pumlsrv](https://github.com/michael72/pumlsrv) or a custom URL).
 * Formatting is also available on the command line as `pumlfmt`.
 
@@ -43,6 +44,10 @@ The available commands (category _PlantUMLHelpers_) are:
 
 * _Install pumlsrv_ - downloads and installs [pumlsrv](https://github.com/michael72/pumlsrv), a lightweight local PlantUML server (see [Configuration](#configuration)).
 
+* _Integrate diagrams (inline .puml sources)_ - in a markdown file, every image reference to a rendered `.svg` file is replaced by a fenced PlantUML block holding the content of its `.puml` source. The source is the `.puml` file with the same name next to the image, or the file recorded in a `<!-- plantuml-source: ... -->` marker above the image. A marker is written above the block so the next _Extract_ writes back to the same file. An image label that _Extract_ could not derive from the diagram name or file name is recorded in the marker too, so the round-trip keeps the original text. The `.puml` and `.svg` files stay on disk. Run on the active markdown file, or pick a markdown file/folder to process recursively.
+
+* _Extract diagrams (fenced blocks to .puml/.svg)_ - the inverse of _Integrate_: every ` ```plantuml ` / ` ```puml ` fenced block is written to a `.puml` file, rendered with the configured PlantUML server to an `.svg` file next to it, and replaced by an image reference to that render. A marker above the block selects the source file to overwrite; the marker is removed because the rendered `.svg` and the `.puml` share name and folder. New files go to a `plantuml` folder next to the markdown file and are named `<markdown-name>_<NN>[_<diagram-name>].puml` (index starts at `01`).
+
 Commands with key combinations are:
 
 * `Alt+8`: rotate arrow left
@@ -69,6 +74,73 @@ like `startuml`, `note-block`, `if-else`, `alt-block`, `loop-block` and
 
 PlantUML code blocks (` ```plantuml ` or ` ```puml `) in markdown files are rendered as diagrams directly in VS Code's built-in markdown preview, using the configured PlantUML server and theme.
 
+## Diagrams in markdown
+
+Diagrams in markdown can be either a fenced PlantUML block or an image that
+was rendered from a `.puml` file. The two commands switch between the two
+representations and keep the diagram source in a file:
+
+* _Integrate diagrams_ turns an image such as
+  `![overview](plantuml/readme_01_overview.svg)` into a fenced
+  ` ```plantuml ` block containing the content of
+  `plantuml/readme_01_overview.puml`. A marker line above the block records
+  the source file:
+
+  ````markdown
+  <!-- plantuml-source: plantuml/readme_01_overview.puml -->
+  ```plantuml
+  @startuml overview
+  A -> B
+  @enduml
+  ```
+  ````
+
+* _Extract diagrams_ turns the block back into the image. It writes the block
+  to the `.puml` file named in the marker (or, without a marker, to a new file
+  in the `plantuml` folder), renders it with the configured PlantUML server to
+  `plantuml/readme_01_overview.svg`, and replaces the block and marker with the
+  image reference:
+
+  ````markdown
+  ![overview](plantuml/readme_01_overview.svg)
+  ````
+
+  The image needs no marker: its source is the `.puml` file with the same name
+  and folder, so the next _Integrate_ finds it directly.
+
+The image text is restored from the marker when present; otherwise it is
+derived from the diagram's `@startuml <name>` or the `.puml` file name. So an
+image keeps its own text through a round-trip:
+
+````markdown
+![My First Example - with some text](example.svg)
+````
+
+integrates to
+
+````markdown
+<!-- plantuml-source: example.puml label="My First Example - with some text" -->
+```plantuml
+@startuml
+title Some title text
+@enduml
+```
+````
+
+and extracts back to the original image reference. The `label` is only written
+when _Extract_ could not derive that text again, so `![overview]` above needs no
+label.
+
+New diagram files are named
+`<markdown-name>_<two-digit-index>[_<diagram-name>].puml`, where the index
+counts the PlantUML blocks in the document starting at `01` and the optional
+name comes from `@startuml <name>`. The `.puml` and `.svg` files are never
+deleted, so you can switch a diagram between source and render as often as
+needed and re-extracting overwrites the same files.
+
+Only image references (not plain links) are integrated, and an image must be
+alone on its line. References inside code blocks and remote URLs are ignored.
+
 ## Configuration
 
 The extension can be configured via the following settings (_PlantUML Helpers_ section):
@@ -94,6 +166,24 @@ pumlfmt diagram.puml       # Auto Format (fix arrow layout)
 pumlfmt --reset README.md  # Reset arrow directions to defaults
 pumlfmt --check *.puml     # exit code 1 if a file would change (for CI)
 ```
+
+The diagram commands are available as subcommands. They accept markdown files
+as well as directories (searched recursively for markdown files):
+
+```sh
+pumlfmt integrate README.md   # images -> fenced PlantUML blocks (inline sources)
+pumlfmt integrate docs/       # same, for all markdown files below docs/
+pumlfmt extract README.md     # fenced blocks -> plantuml/*.puml + *.svg
+pumlfmt extract --dir diagrams README.md  # use another diagrams folder
+pumlfmt extract --server http://localhost:8080/plantuml docs/
+pumlfmt extract --check docs/ # exit code 1 if something would change
+```
+
+`extract` renders with `https://www.plantuml.com/plantuml` by default; use
+`--server <url>` for another PlantUML server and `--get` when the diagram
+should be sent in the URL instead of a POST body. New diagrams are written to
+`plantuml/` next to the markdown file; `--dir <folder>` changes that folder.
+`integrate` never deletes the `.puml` or `.svg` files it inlines.
 
 Run `pumlfmt --help` for all options.
 

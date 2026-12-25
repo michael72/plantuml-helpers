@@ -5,6 +5,8 @@ import {
   UmlBoundary,
 } from "./umlBoundary.js";
 
+export { MARKDOWN_EXTENSIONS, PLANTUML_EXTENSIONS } from "./fileTypes.js";
+
 /** Result of formatting the content of a single file. */
 export interface FormatFileResult {
   /** The (possibly modified) file content. */
@@ -16,21 +18,6 @@ export interface FormatFileResult {
   /** Diagrams that could not be formatted (unsupported type etc.). */
   warnings: string[];
 }
-
-/** File extensions treated as plain PlantUML files. */
-export const PLANTUML_EXTENSIONS: ReadonlySet<string> = new Set([
-  ".puml",
-  ".plantuml",
-  ".iuml",
-  ".pu",
-  ".wsd",
-]);
-
-/** File extensions treated as markdown files with embedded PlantUML blocks. */
-export const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set([
-  ".md",
-  ".markdown",
-]);
 
 /**
  * Formats the content of a PlantUML file.
@@ -101,7 +88,9 @@ function _formatRegions(
     const region = regions[r];
     /* v8 ignore next @preserve */
     if (region !== undefined) {
-      const original = lines.slice(region.startLine, region.endLine + 1).join(eol);
+      const original = lines
+        .slice(region.startLine, region.endLine + 1)
+        .join(eol);
       const formatted = _tryFormat(
         original,
         rebuild,

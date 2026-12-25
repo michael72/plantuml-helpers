@@ -220,18 +220,68 @@ class "Completion Provider\n(module)" as comp {
   +registerPlantUmlCompletionProvider()
 }
 
+class "Markdown Diagram\nCommands\n(module)" as mcmd {
+  +registerIntegrateCommand()
+  +registerExtractCommand()
+}
+
+class "Diagram Files\n(module)" as dfiles {
+  +integrateReferences(text, dir, options)
+  +extractReferences(text, dir, renderSvg, options)
+  +integrateFile(file, dryRun)
+  +extractFile(file, renderSvg, options)
+}
+
+class "Markdown References\n(module)" as mrefs {
+  +findMarkdownReferences(text)
+  +splitTarget(target)
+  +replaceExtension(path, ext)
+}
+
+class "Markdown Blocks\n(module)" as mblocks {
+  +findFences(text)
+  +findMarkerAbove(text, offset)
+  +markerLine(target, label)
+}
+
+class "Diagram Naming\n(module)" as naming {
+  +buildDiagramStem(document, index, name)
+  +diagramNameFromSource(source)
+  +documentStem(file)
+}
+
+class "Server Render\n(module)" as render {
+  +renderSvgFromServer(text, options)
+}
+
+class "Markdown Files\n(module)" as mfiles {
+  +collectMarkdownFiles(inputs)
+  +isMarkdownFile(file)
+}
+
 ext --> panel
 ext --> svc
 ext --> psvc
 ext --> md
 ext --> theme
 ext --> comp
+ext --> mcmd
 
 svc --> enc
 svc --> san
 svc --> psvc
+svc --> render
 
 panel --> svc
+
+mcmd --> dfiles
+mcmd --> mfiles
+mcmd --> svc
+mcmd --> theme
+
+dfiles --> mrefs
+dfiles --> mblocks
+dfiles --> naming
 
 psvc --> inst
 
@@ -282,6 +332,8 @@ rectangle "Reset Arrows" as reset
 rectangle "Show Preview" as prev
 rectangle "Set Theme" as theme
 rectangle "Install pumlsrv" as install
+rectangle "Integrate diagrams" as integ
+rectangle "Extract diagrams" as extr
 
 note right of swap
   Command: pumlhelper.swapLine
@@ -322,5 +374,101 @@ note right of install
   Command: pumlhelper.installPumlsrv
   Description: Install pumlsrv
 end note
+
+note right of integ
+  Command: pumlhelper.integrate
+  Description: Inline .puml sources as fenced blocks
+end note
+
+note right of extr
+  Command: pumlhelper.extract
+  Description: Fenced blocks to .puml/.svg files
+end note
 @enduml
 ```
+
+## Markdown Diagram Linking
+
+A diagram in markdown is either a fenced ` ```plantuml ` block (the source) or
+an image reference to a rendered `.svg` file. A rendered image links to its
+source through the matching `.puml` file with the same name and folder. A
+provenance marker is only needed above a fenced block whose source lives
+somewhere else, so _Integrate_ can write the original file back:
+
+````markdown
+<!-- plantuml-source: plantuml/readme_01_overview.puml -->
+```plantuml
+@startuml overview
+A -> B
+@enduml
+```
+````
+
+An image label that _Extract_ cannot derive from the diagram's `@startuml
+<name>` or the file name is stored in the marker as `label="..."`, so the
+original image text survives a round-trip:
+
+````markdown
+<!-- plantuml-source: example.puml label="My First Example - with some text" -->
+```plantuml
+@startuml
+title Some title text
+@enduml
+```
+````
+
+_Extract_ drops the marker and leaves just the image, because the `.svg` and
+`.puml` already share their name and folder:
+
+````markdown
+![overview](plantuml/readme_01_overview.svg)
+````
+
+```plantuml
+@startuml
+title Markdown Diagram Linking
+
+start
+
+if (Command?) then (integrate)
+  :Find .svg image references;
+  if (source .puml found?) then (yes)
+    :Read the .puml content;
+    :Replace the image with a marker
+    (keeping an underivable label)
+    and a fenced PlantUML block;
+  else (no)
+    :Warn and leave the image untouched;
+  endif
+else (extract)
+  :Find PlantUML fenced blocks;
+  :Source = marker target, or
+  plantuml/<md>_<NN>[_<name>].puml;
+  :Write the .puml file;
+  if (render succeeded?) then (yes)
+    :Write .svg next to the .puml;
+    :Replace the block and marker
+    with an image reference
+    (label from the marker, or derived);
+  else (no)
+    :Warn and keep the block;
+  endif
+endif
+
+stop
+@enduml
+```
+
+New diagrams go to `plantuml/` next to the markdown file and are named
+`<markdown-name>_<two-digit-index>[_<diagram-name>].puml`, with the index
+starting at `01`. The `.puml` and `.svg` files are never deleted.
+
+Both commands read the active markdown editor buffer (so unsaved changes are
+processed) and write the result back as an editor edit. Without a markdown
+editor they ask for a markdown file or a folder and process every markdown
+file below it. `src/markdown/diagramFiles.ts` holds the file-system logic,
+`src/markdown/markdownRefs.ts` finds image references,
+`src/markdown/markdownBlocks.ts` finds fences and markers,
+`src/markdown/diagramNaming.ts` builds the file names, and
+`src/serverRender.ts` renders through the configured server (the CLI uses the
+same modules without the VS Code configuration).

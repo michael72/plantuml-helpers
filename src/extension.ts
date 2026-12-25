@@ -10,11 +10,12 @@ import { fetchSvg } from "./plantumlService.js";
 import { plantUmlPlugin } from "./markdownItPlugin.js";
 import { registerSetThemeCommand } from "./themeService.js";
 import { registerPlantUmlCompletionProvider } from "./completion.js";
-import { getServerType } from "./serverConfig.js";
 import {
-  stopPumlsrv,
-  installPumlsrvManually,
-} from "./pumlsrvService.js";
+  registerExtractCommand,
+  registerIntegrateCommand,
+} from "./markdown/markdownCommands.js";
+import { getServerType } from "./serverConfig.js";
+import { stopPumlsrv, installPumlsrvManually } from "./pumlsrvService.js";
 
 // Track the current preview state
 let lastDiagramText: string | undefined;
@@ -111,6 +112,10 @@ export function activate(context: vscode.ExtensionContext) {
 
   const completionProvider = registerPlantUmlCompletionProvider();
 
+  const integrateCommand = registerIntegrateCommand();
+
+  const extractCommand = registerExtractCommand();
+
   // Track whether pumlsrv is active so we can stop it if settings change
   let pumlsrvActive = getServerType() === "Local pumlsrv";
 
@@ -144,6 +149,8 @@ export function activate(context: vscode.ExtensionContext) {
     installPumlsrv,
     setTheme,
     completionProvider,
+    integrateCommand,
+    extractCommand,
     configChangeListener,
   ]) {
     context.subscriptions.push(s);
